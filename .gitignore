@@ -1,0 +1,10 @@
+signing.properties
+local.properties
+*.jks
+build/
+.gradle/
+.kotlin/
+app/build/
+# generati da art/make-icons.sh
+app/src/main/res/mipmap-*dpi/
+app/src/main/res/drawable-xhdpi/
