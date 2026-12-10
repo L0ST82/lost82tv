@@ -1,0 +1,79 @@
+name: Pubblica aggiornamento
+
+# Ogni volta che cambia la versione in app/build.gradle.kts, GitHub compila,
+# firma e pubblica l'APK con il file update.json letto dall'app.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # Tutto il codice dell'app sta in progetto.zip (si aggiorna caricando un solo file)
+      - name: Estrai progetto
+        run: unzip -o -q progetto.zip
+
+      - name: Leggi versione
+        id: v
+        run: |
+          CODE=$(grep -oP 'versionCode = \K[0-9]+' app/build.gradle.kts)
+          NAME=$(grep -oP 'versionName = "\K[^"]+' app/build.gradle.kts)
+          echo "code=$CODE" >> $GITHUB_OUTPUT
+          echo "name=$NAME" >> $GITHUB_OUTPUT
+          if [ -z "$KEYSTORE_BASE64" ]; then
+            echo "::warning::Manca la chiave di firma (segreto KEYSTORE_BASE64): nessuna pubblicazione."
+            echo "exists=1" >> $GITHUB_OUTPUT
+          elif gh release view "v$NAME" >/dev/null 2>&1; then echo "exists=1" >> $GITHUB_OUTPUT
+          else echo "exists=0" >> $GITHUB_OUTPUT; fi
+        env:
+          GH_TOKEN: ${{ github.token }}
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+
+      - name: Prepara Java
+        if: steps.v.outputs.exists == '0'
+        uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: '21' }
+
+      - name: Prepara Gradle
+        if: steps.v.outputs.exists == '0'
+        uses: gradle/actions/setup-gradle@v4
+        with: { gradle-version: '8.14.3' }
+
+      - name: Prepara Android SDK, icone e firma
+        if: steps.v.outputs.exists == '0'
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36" "build-tools;36.0.0" > /dev/null
+          echo "sdk.dir=$ANDROID_HOME" > local.properties
+          sudo apt-get install -y librsvg2-bin > /dev/null
+          sh art/make-icons.sh
+          echo "$KEYSTORE_BASE64" | base64 -d > $RUNNER_TEMP/firma.jks
+          printf 'storeFile=%s\nstorePassword=%s\nkeyAlias=scudotv\nkeyPassword=%s\n' "$RUNNER_TEMP/firma.jks" "$KEYSTORE_PASSWORD" "$KEYSTORE_PASSWORD" > signing.properties
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+
+      - name: Test e compilazione
+        if: steps.v.outputs.exists == '0'
+        run: gradle --no-daemon testDebugUnitTest assembleRelease
+
+      - name: Pubblica
+        if: steps.v.outputs.exists == '0'
+        run: |
+          NAME=${{ steps.v.outputs.name }}; CODE=${{ steps.v.outputs.code }}
+          cp app/build/outputs/apk/release/app-release.apk LOST82TV.apk
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify LOST82TV.apk
+          SHA=$(sha256sum LOST82TV.apk | cut -d' ' -f1)
+          NOTES="LOST82 TV $NAME"
+          URL="https://github.com/${{ github.repository }}/releases/download/v$NAME/LOST82TV.apk"
+          printf '{"versionCode":%s,"versionName":"%s","apkUrl":"%s","sha256":"%s","notes":"%s"}\n' "$CODE" "$NAME" "$URL" "$SHA" "$NOTES" > update.json
+          cat update.json
+          gh release create "v$NAME" LOST82TV.apk update.json --title "LOST82 TV $NAME" --notes "$NOTES" --latest
+        env:
+          GH_TOKEN: ${{ github.token }}
